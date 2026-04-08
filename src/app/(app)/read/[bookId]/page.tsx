@@ -157,9 +157,9 @@ export default function ReadPage({
 
     // Swipe right → next page, swipe left → previous page
     const isQuickSwipe = Math.abs(delta) > 30 && elapsed < 300;
-    if (delta > SWIPE_THRESHOLD || (isQuickSwipe && delta > 0)) {
+    if ((isQuickSwipe && delta > 0)) {
       goToPage(currentPage + 1, "next");
-    } else if (delta < -SWIPE_THRESHOLD || (isQuickSwipe && delta < 0)) {
+    } else if ((isQuickSwipe && delta < 0)) {
       goToPage(currentPage - 1, "prev");
     }
   }
