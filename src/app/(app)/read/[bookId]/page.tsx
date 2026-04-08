@@ -28,6 +28,8 @@ const THEMES: Record<Theme, { bg: string; text: string; label: string }> = {
   dark: { bg: "bg-[#1C1C1E]", text: "text-[#F5F5F5]", label: "Dark" },
 };
 
+const SWIPE_THRESHOLD = 50;
+
 interface BookData {
   id: string;
   title: string;
@@ -54,10 +56,14 @@ export default function ReadPage({
   const [showSettings, setShowSettings] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(true);
   const [containerWidth, setContainerWidth] = useState(0);
-  const [slideDir, setSlideDir] = useState<"left" | "right" | null>(null);
+  const [pageFlip, setPageFlip] = useState<"next" | "prev" | null>(null);
+  const [prevPage, setPrevPage] = useState<number | null>(null);
+  const [showSwipeHint, setShowSwipeHint] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout>>(null);
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const swipeDeltaRef = useRef(0);
 
   useEffect(() => {
     fetch(`/api/books/${bookId}`)
@@ -84,6 +90,18 @@ export default function ReadPage({
     return () => window.removeEventListener("resize", measure);
   }, []);
 
+  // Show swipe hint on first open
+  useEffect(() => {
+    if (pdfLoading) return;
+    const hintKey = `whale-reader-swipe-hint-shown`;
+    if (!localStorage.getItem(hintKey)) {
+      setShowSwipeHint(true);
+      localStorage.setItem(hintKey, "1");
+      const timer = setTimeout(() => setShowSwipeHint(false), 3000);
+      return () => clearTimeout(timer);
+    }
+  }, [pdfLoading]);
+
   const saveProgress = useCallback(
     (page: number) => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -101,21 +119,62 @@ export default function ReadPage({
     [bookId, numPages]
   );
 
-  function goToPage(page: number) {
-    if (page < 1 || page > numPages) return;
-    setSlideDir(page > currentPage ? "left" : "right");
+  function goToPage(page: number, direction?: "next" | "prev") {
+    if (page < 1 || page > numPages || pageFlip) return;
+    const dir = direction || (page > currentPage ? "next" : "prev");
+    setPrevPage(currentPage);
+    setPageFlip(dir);
     setCurrentPage(page);
     saveProgress(page);
-    setTimeout(() => setSlideDir(null), 300);
+    setTimeout(() => {
+      setPageFlip(null);
+      setPrevPage(null);
+    }, 600);
+  }
+
+  // Touch swipe handlers
+  function handleTouchStart(e: React.TouchEvent) {
+    const touch = e.touches[0];
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now() };
+    swipeDeltaRef.current = 0;
+  }
+
+  function handleTouchMove(e: React.TouchEvent) {
+    if (!touchStartRef.current) return;
+    const touch = e.touches[0];
+    const deltaX = touch.clientX - touchStartRef.current.x;
+    const deltaY = Math.abs(touch.clientY - touchStartRef.current.y);
+    // Only handle horizontal swipes
+    if (deltaY > Math.abs(deltaX)) return;
+    swipeDeltaRef.current = deltaX;
+  }
+
+  function handleTouchEnd() {
+    if (!touchStartRef.current) return;
+    const delta = swipeDeltaRef.current;
+    const elapsed = Date.now() - touchStartRef.current.time;
+    touchStartRef.current = null;
+
+    // Swipe right → next page, swipe left → previous page
+    const isQuickSwipe = Math.abs(delta) > 30 && elapsed < 300;
+    if (delta > SWIPE_THRESHOLD || (isQuickSwipe && delta > 0)) {
+      goToPage(currentPage + 1, "next");
+    } else if (delta < -SWIPE_THRESHOLD || (isQuickSwipe && delta < 0)) {
+      goToPage(currentPage - 1, "prev");
+    }
   }
 
   function handleAreaClick(e: React.MouseEvent) {
+    if (showSwipeHint) {
+      setShowSwipeHint(false);
+      return;
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const third = rect.width / 3;
 
-    if (x < third) goToPage(currentPage - 1);
-    else if (x > third * 2) goToPage(currentPage + 1);
+    if (x < third) goToPage(currentPage + 1, "next");
+    else if (x > third * 2) goToPage(currentPage - 1, "prev");
   }
 
   function onDocumentLoadSuccess({ numPages: n }: { numPages: number }) {
@@ -239,6 +298,9 @@ export default function ReadPage({
         ref={containerRef}
         className="relative flex flex-1 items-center justify-center overflow-hidden"
         onClick={handleAreaClick}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
       >
         {pdfLoading && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-white/80">
@@ -253,20 +315,103 @@ export default function ReadPage({
             </div>
           </div>
         )}
-        <div
-          className={cn(
-            "transition-transform duration-300",
-            slideDir === "left" && "animate-slide-left",
-            slideDir === "right" && "animate-slide-right"
+
+        {/* Swipe hint overlay */}
+        {showSwipeHint && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40">
+            <div className="flex flex-col items-center gap-4">
+              <div className="swipe-hint-hand flex items-center gap-2">
+                <ChevronLeft className="h-8 w-8 text-white/70 animate-pulse" />
+                <div className="relative">
+                  <svg width="48" height="48" viewBox="0 0 24 24" fill="none" className="swipe-hint-icon text-white drop-shadow-lg">
+                    <path d="M8 13V4.5a1.5 1.5 0 0 1 3 0V12m0 0V3.5a1.5 1.5 0 0 1 3 0V12m0 0V5.5a1.5 1.5 0 0 1 3 0V12m0 0v-2a1.5 1.5 0 0 1 3 0v5.5a7 7 0 0 1-7 7H12a7 7 0 0 1-5.6-2.8L4 16.5a1.5 1.5 0 0 1 .87-2.32l.25-.06A2 2 0 0 1 7 15.24V13" fill="currentColor" opacity="0.9"/>
+                  </svg>
+                </div>
+                <ChevronRight className="h-8 w-8 text-white/70 animate-pulse" />
+              </div>
+              <p className="text-white text-sm font-semibold tracking-wide drop-shadow">
+                Swipe untuk pindah halaman
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Navigation icons */}
+        {!pdfLoading && numPages > 0 && (
+          <>
+            {currentPage < numPages && (
+              <button
+                onClick={(e) => { e.stopPropagation(); goToPage(currentPage - 1, "next"); }}
+                className={cn(
+                  "absolute left-2 top-1/2 z-20 -translate-y-1/2 rounded-full p-1.5 backdrop-blur-sm transition-opacity",
+                  theme === "dark"
+                    ? "bg-white/10 text-white/60 active:bg-white/20"
+                    : "bg-black/5 text-black/40 active:bg-black/10"
+                )}
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+            )}
+            {currentPage > 1 && (
+              <button
+                onClick={(e) => { e.stopPropagation(); goToPage(currentPage + 1, "prev"); }}
+                className={cn(
+                  "absolute right-2 top-1/2 z-20 -translate-y-1/2 rounded-full p-1.5 backdrop-blur-sm transition-opacity",
+                  theme === "dark"
+                    ? "bg-white/10 text-white/60 active:bg-white/20"
+                    : "bg-black/5 text-black/40 active:bg-black/10"
+                )}
+              >
+                <ChevronRight className="h-5 w-5" />
+              </button>
+            )}
+          </>
+        )}
+
+        {/* Book flip container */}
+        <div className="book-container" style={{ perspective: "1800px" }}>
+          {/* Bottom layer: new page (visible during flip) */}
+          <div className="page-layer page-base">
+            <Document file={pdfUrl} onLoadSuccess={onDocumentLoadSuccess}>
+              <Page
+                pageNumber={currentPage}
+                width={containerWidth || undefined}
+                className="mx-auto"
+              />
+            </Document>
+          </div>
+
+          {/* Top layer: old page that flips away */}
+          {pageFlip && prevPage && (
+            <div
+              className={cn(
+                "page-layer page-flip",
+                pageFlip === "next" && "flip-to-left",
+                pageFlip === "prev" && "flip-to-right"
+              )}
+            >
+              <Document file={pdfUrl}>
+                <Page
+                  pageNumber={prevPage}
+                  width={containerWidth || undefined}
+                  className="mx-auto"
+                />
+              </Document>
+              {/* Paper shadow on the flipping page */}
+              <div className={cn(
+                "page-shadow",
+                pageFlip === "next" ? "shadow-flip-left" : "shadow-flip-right"
+              )} />
+            </div>
           )}
-        >
-          <Document file={pdfUrl} onLoadSuccess={onDocumentLoadSuccess}>
-            <Page
-              pageNumber={currentPage}
-              width={containerWidth || undefined}
-              className="mx-auto"
-            />
-          </Document>
+
+          {/* Shadow cast on the base page during flip */}
+          {pageFlip && (
+            <div className={cn(
+              "page-layer page-base-shadow",
+              pageFlip === "next" ? "base-shadow-next" : "base-shadow-prev"
+            )} />
+          )}
         </div>
       </div>
 
@@ -294,16 +439,160 @@ export default function ReadPage({
       </div>
 
       <style>{`
-        @keyframes slide-left {
-          from { transform: translateX(30px); opacity: 0.5; }
-          to { transform: translateX(0); opacity: 1; }
+        /* Book container */
+        .book-container {
+          position: relative;
+          width: 100%;
+          height: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
         }
-        @keyframes slide-right {
-          from { transform: translateX(-30px); opacity: 0.5; }
-          to { transform: translateX(0); opacity: 1; }
+
+        .page-layer {
+          position: absolute;
+          inset: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
         }
-        .animate-slide-left { animation: slide-left 0.3s ease-out; }
-        .animate-slide-right { animation: slide-right 0.3s ease-out; }
+
+        .page-base {
+          z-index: 1;
+        }
+
+        /* Flipping page sits on top */
+        .page-flip {
+          z-index: 3;
+          backface-visibility: hidden;
+          overflow: hidden;
+        }
+
+        /* Next page: flip from right edge to left (like turning a book page) */
+        .flip-to-left {
+          transform-origin: left center;
+          animation: flip-left 0.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+        }
+
+        @keyframes flip-left {
+          0% {
+            transform: rotateY(0deg);
+          }
+          100% {
+            transform: rotateY(-180deg);
+          }
+        }
+
+        /* Prev page: flip from left edge to right */
+        .flip-to-right {
+          transform-origin: right center;
+          animation: flip-right 0.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+        }
+
+        @keyframes flip-right {
+          0% {
+            transform: rotateY(0deg);
+          }
+          100% {
+            transform: rotateY(180deg);
+          }
+        }
+
+        /* Shadow on the flipping page itself (paper fold darkness) */
+        .page-shadow {
+          position: absolute;
+          inset: 0;
+          z-index: 4;
+          pointer-events: none;
+        }
+
+        .shadow-flip-left {
+          animation: shadow-on-flip-left 0.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+        }
+
+        @keyframes shadow-on-flip-left {
+          0% {
+            background: linear-gradient(to left, rgba(0,0,0,0.08) 0%, transparent 30%);
+          }
+          40% {
+            background: linear-gradient(to left, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.06) 50%, transparent 100%);
+          }
+          100% {
+            background: linear-gradient(to right, rgba(0,0,0,0.3) 0%, transparent 60%);
+          }
+        }
+
+        .shadow-flip-right {
+          animation: shadow-on-flip-right 0.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+        }
+
+        @keyframes shadow-on-flip-right {
+          0% {
+            background: linear-gradient(to right, rgba(0,0,0,0.08) 0%, transparent 30%);
+          }
+          40% {
+            background: linear-gradient(to right, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.06) 50%, transparent 100%);
+          }
+          100% {
+            background: linear-gradient(to left, rgba(0,0,0,0.3) 0%, transparent 60%);
+          }
+        }
+
+        /* Shadow cast onto the base (new) page underneath */
+        .page-base-shadow {
+          z-index: 2;
+          pointer-events: none;
+        }
+
+        .base-shadow-next {
+          animation: base-shadow-left 0.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+        }
+
+        @keyframes base-shadow-left {
+          0% {
+            background: rgba(0,0,0,0.12);
+          }
+          50% {
+            background: linear-gradient(to right, rgba(0,0,0,0.18) 0%, rgba(0,0,0,0.04) 40%, transparent 70%);
+          }
+          100% {
+            background: transparent;
+          }
+        }
+
+        .base-shadow-prev {
+          animation: base-shadow-right 0.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+        }
+
+        @keyframes base-shadow-right {
+          0% {
+            background: rgba(0,0,0,0.12);
+          }
+          50% {
+            background: linear-gradient(to left, rgba(0,0,0,0.18) 0%, rgba(0,0,0,0.04) 40%, transparent 70%);
+          }
+          100% {
+            background: transparent;
+          }
+        }
+
+        /* Swipe hint animations */
+        @keyframes swipe-hint-slide {
+          0% { transform: translateX(40px); opacity: 0; }
+          20% { opacity: 1; }
+          50% { transform: translateX(-40px); opacity: 1; }
+          70% { opacity: 1; }
+          80% { transform: translateX(20px); opacity: 0.7; }
+          100% { transform: translateX(40px); opacity: 0; }
+        }
+
+        .swipe-hint-hand {
+          animation: swipe-hint-slide 1.5s ease-in-out infinite;
+        }
+
+        .swipe-hint-icon {
+          filter: drop-shadow(0 2px 8px rgba(0,0,0,0.3));
+        }
       `}</style>
     </div>
   );
